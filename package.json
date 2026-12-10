@@ -7,6 +7,8 @@
     "start": "node server.js",
     "test": "node --test \"test/*.js\"",
     "bench": "PERF_PIN=1 taskset -c 0,1 node --expose-gc --test test/perf.js",
-    "bench:detail": "PERF_PIN=1 taskset -c 0,1 node --expose-gc -e \"import('./src/benchmark.js').then(m=>console.log(m.runBenchmark()))\""
+    "bench:detail": "PERF_PIN=1 taskset -c 0,1 node --expose-gc -e \"import('./src/benchmark.js').then(m=>console.log(m.runBenchmark()))\"",
+    "bench:quote": "PERF_PIN=1 taskset -c 0,1,2,3 node --expose-gc --test test/quote-perf.js",
+    "bench:quote:detail": "PERF_PIN=1 taskset -c 0,1,2,3 node --expose-gc -e \"import('./src/quote-benchmark.js').then(m=>m.runQuoteBatch().then(r=>console.log({elapsedMs:r.elapsedMs,tables:r.tables,totalLines:r.totalLines,allClosed:r.allClosed})))"
   }
 }

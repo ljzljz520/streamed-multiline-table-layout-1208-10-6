@@ -22,6 +22,7 @@
       </label>
       <button id="loadDemo">载入演示稿</button>
       <button id="loadSuite">载入 40 张表稿</button>
+      <button id="loadQuote">载入采购报价演示</button>
       <button id="start">开始流式排版</button>
       <button id="reset">清空</button>
     </div>
@@ -50,6 +51,26 @@
       <h2>引用窗口 · 乙班</h2>
       <div class="hint">未签表格：按校样更正后的新列界复制，缺列显式标记</div>
       <div class="records" id="recordsB"></div>
+    </div>
+  </section>
+
+  <section class="quote-bench panel">
+    <h2>报价签发台 · 采购勾选</h2>
+    <div class="hint">
+      勾选要买的材料行，逐项核对品号 / 数量 / 金额；备注列“另加12”只原样展示，不计入费用。
+      待核行（缺单位等）不允许进入正式报价，未闭合表格一律拦截。
+    </div>
+    <div class="quote-controls">
+      <button id="buildQuote">从勾选行生成报价草稿</button>
+      <button id="issueQuote">签发正式报价</button>
+      <button id="exportQuote">导出报价文本</button>
+      <span id="quoteStats" class="quote-stats">尚未生成草稿</span>
+    </div>
+    <div class="quote-tables" id="quoteTables"></div>
+    <div class="quote-draft" id="quoteDraft" hidden>
+      <h3>报价草稿行项</h3>
+      <table class="grid quote-grid"><tbody id="quoteDraftBody"></tbody></table>
+      <div class="dispute" id="disputeBox" hidden></div>
     </div>
   </section>
 

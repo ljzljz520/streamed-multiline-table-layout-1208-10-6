@@ -1,9 +1,10 @@
 import {
-  TBL, COLS, PAGE, ENDTBL, CORR_WITHDRAW, CELL_SEP, PARA_SEP,
-  isDirective, splitPhysicalRow,
+  TBL, COLS, PAGE, ENDTBL, CORR_WITHDRAW, ROLES, UNIT, CONT, CELL_SEP, PARA_SEP,
+  isDirective, splitPhysicalRow, parseRoleMap,
 } from './format.js';
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
 function parseTokens(line) {
   const parts = line.split(/\s+/);
@@ -29,11 +30,12 @@ export class TableParser {
     this.currentRow = null;
     this.tables = new Map();
     this.bodyParagraphs = [];
+    this.errors = [];
   }
 
   write(chunk) {
     if (!chunk) return;
-    let text = chunk;
+    let text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
     if (this.pendingCR) {
       if (text[0] === '\n') text = text.slice(1);
       this.pendingCR = false;
@@ -67,11 +69,12 @@ export class TableParser {
       this.byteOffset += encoder.encode(line).length;
     }
     if (this.currentTable) {
-      this._emit({
-        type: 'error',
-        message: `table ${this.currentTable.id} missing ${ENDTBL}`,
-        position: this.byteOffset,
-      });
+      this._error(
+        `table ${this.currentTable.id} missing ${ENDTBL}`,
+        this.byteOffset,
+        this.currentTable,
+      );
+      this.currentTable.closed = false;
       this.currentTable.end = this.byteOffset;
       this._emit({ type: 'tableEnd', table: this.currentTable, position: this.byteOffset });
       this.currentTable = null;
@@ -81,6 +84,13 @@ export class TableParser {
 
   _emit(event) {
     this.onEvent(event);
+  }
+
+  _error(message, position, table = this.currentTable, extra = {}) {
+    const event = { type: 'error', message, position, ...extra };
+    if (table) table.errors.push(event);
+    this.errors.push(event);
+    this._emit(event);
   }
 
   _flushBody() {
@@ -105,10 +115,16 @@ export class TableParser {
         signed: tokens.flags.has('signed'),
         declaredCols: null,
         colsDeclaredLate: false,
+        roleMap: new Map(),
+        rolesDeclaredLate: false,
+        headerRowIndex: null,
+        unitDirectives: [],
         rows: this.sink ? null : [],
         breaks: [],
         corrections: [],
         preamble: [],
+        errors: [],
+        closed: true,
         start,
         end: null,
       };
@@ -122,13 +138,25 @@ export class TableParser {
 
     if (line.startsWith(ENDTBL)) {
       if (!table) {
-        this._emit({ type: 'error', message: `${ENDTBL} outside a table`, line, position: start });
+        this._error(`${ENDTBL} outside a table`, start, null, { line });
         return;
       }
+      table.closed = true;
       table.end = start;
       this._emit({ type: 'tableEnd', table, position: start });
       if (this.sink) {
-        this.tables.set(table.id, { id: table.id, signed: table.signed, rows: null, corrections: table.corrections, breaks: table.breaks });
+        this.tables.set(table.id, {
+          id: table.id,
+          signed: table.signed,
+          rows: null,
+          corrections: table.corrections,
+          breaks: table.breaks,
+          closed: table.closed,
+          errors: table.errors,
+          roleMap: table.roleMap,
+          unitDirectives: table.unitDirectives,
+          headerRowIndex: table.headerRowIndex,
+        });
       }
       this.currentTable = null;
       this.currentCell = null;
@@ -136,14 +164,78 @@ export class TableParser {
       return;
     }
 
+    if (line.startsWith(ROLES)) {
+      if (!table) {
+        this._error(`${ROLES} outside a table`, start, null, { line });
+        return;
+      }
+      const map = parseRoleMap(parseTokens(line).values);
+      if (map.size === 0) {
+        this._error(`invalid role declaration: ${line}`, start, table, { line });
+        return;
+      }
+      const hadRows = (table._rowCount || (table.rows ? table.rows.length : 0)) > 0;
+      if (table.roleMap.size > 0 || hadRows) table.rolesDeclaredLate = true;
+      for (const [col, role] of map) table.roleMap.set(col, role);
+      this._emit({ type: 'roles', table, roleMap: table.roleMap, position: start });
+      return;
+    }
+
+    if (line.startsWith(UNIT)) {
+      this._flushBody();
+      const tokens = parseTokens(line);
+      const id = tokens.values.table;
+      const target = id ? this.tables.get(id) : table;
+      if (!target) {
+        this._error(`unit directive for unknown table ${id || ''}`, start, null, { line });
+        return;
+      }
+      const col = Number(tokens.values.col);
+      const unitValue = tokens.values.unit;
+      const row = tokens.values.row === undefined ? null : Number(tokens.values.row);
+      if (!Number.isInteger(col) || col < 0 || !unitValue || (tokens.values.row !== undefined && !Number.isInteger(row))) {
+        this._error(`invalid unit directive: ${line}`, start, target, { line });
+        return;
+      }
+      const directive = {
+        kind: 'unit',
+        tableId: target.id,
+        col,
+        unit: unitValue,
+        row,
+        carry: tokens.flags.has('carry'),
+        position: start,
+        rawLine: line,
+      };
+      target.unitDirectives.push(directive);
+      this._emit({ type: 'unitDirective', table: target, directive, rawLine: line, position: start });
+      return;
+    }
+
+    if (line.startsWith(CONT)) {
+      if (!table || !this.currentRow) {
+        this._error(`${CONT} outside a physical row`, start, table, { line });
+        return;
+      }
+      const tokens = parseTokens(line);
+      const col = Number(tokens.values.col);
+      if (!Number.isInteger(col) || col < 0 || col >= this.currentRow.cells.length) {
+        this._error(`invalid continuation target: ${line}`, start, table, { line });
+        return;
+      }
+      this.currentCell = this.currentRow.cells[col];
+      this._emit({ type: 'continuation', table, line, position: start });
+      return;
+    }
+
     if (line.startsWith(COLS)) {
       if (!table) {
-        this._emit({ type: 'error', message: `${COLS} outside a table`, line, position: start });
+        this._error(`${COLS} outside a table`, start, null, { line });
         return;
       }
       const count = Number(parseTokens(line).values.n);
       if (!Number.isInteger(count) || count < 1) {
-        this._emit({ type: 'error', message: `invalid column count: ${line}`, line, position: start });
+        this._error(`invalid column count: ${line}`, start, table, { line });
         return;
       }
       table.declaredCols = count;
@@ -154,7 +246,7 @@ export class TableParser {
 
     if (line.startsWith(PAGE)) {
       if (!table) {
-        this._emit({ type: 'error', message: `${PAGE} outside a table`, line, position: start });
+        this._error(`${PAGE} outside a table`, start, null, { line });
         return;
       }
       table.breaks.push(start);
@@ -168,7 +260,7 @@ export class TableParser {
       const id = tokens.values.table;
       const target = this.tables.get(id);
       if (!target) {
-        this._emit({ type: 'error', message: `correction for unknown table ${id}`, line, position: start });
+        this._error(`correction for unknown table ${id}`, start, null, { line });
         return;
       }
       const directive = {
@@ -184,20 +276,24 @@ export class TableParser {
     }
 
     if (isDirective(line)) {
-      this._emit({ type: 'error', message: `unknown directive: ${line}`, line, position: start });
+      this._error(`unknown directive: ${line}`, start, table, { line });
       return;
     }
 
     if (line.startsWith(CELL_SEP)) {
       if (!table) {
-        this._emit({ type: 'error', message: 'physical row outside a table', line, position: start });
+        this._error('physical row outside a table', start, null, { line });
         return;
       }
       const parsed = splitPhysicalRow(line);
+      if (parsed.malformed) {
+        this._error(`unclosed quote in physical row: ${line}`, start, table, { line });
+      }
       const row = {
         index: this.sink ? table._rowCount : table.rows.length,
         tableId: table.id,
-        cells: parsed.map((cell) => ({ text: cell.text, kind: cell.kind })),
+        cells: parsed.cells.map((cell) => ({ text: cell.text, kind: cell.kind })),
+        malformed: parsed.malformed,
         sourceText: this.sink ? undefined : line,
         start,
         end: start + encoder.encode(line).length,
